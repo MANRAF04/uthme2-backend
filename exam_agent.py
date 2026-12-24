@@ -196,8 +196,9 @@ async def _keep_rate_limit(callback_context, llm_request) -> None:
     _next_call_at = clock.monotonic() + SECONDS_BETWEEN_CALLS
 
 
-def run_agent(posts, courses, on_file=None, local_pdf=None, model=MODEL) -> Reading:
+def run_agent(posts, courses, on_file=None, local_pdf=None, model=None) -> Reading:
     from google.adk.agents import LlmAgent, RunConfig
+    from google.adk.models import Gemini
     from google.adk.runners import InMemoryRunner
     from google.genai import types
 
@@ -254,7 +255,12 @@ def run_agent(posts, courses, on_file=None, local_pdf=None, model=MODEL) -> Read
 
     agent = LlmAgent(
         name="exam_agent",
-        model=model,
+        # Gemini is overloaded for a moment now and then. Waiting beats losing a day.
+        model=model
+        or Gemini(
+            model=MODEL,
+            retry_options=types.HttpRetryOptions(attempts=5, initial_delay=SECONDS_BETWEEN_CALLS, max_delay=60),
+        ),
         instruction=INSTRUCTION,
         tools=[list_posts, read_document, list_courses, submit_exams],
         before_model_callback=_keep_rate_limit,
