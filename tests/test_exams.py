@@ -40,16 +40,23 @@ COURSES = {
 }
 
 
+PRINTED = "09:00-11:00 one\n09:00-11:00 two\n16.00 - 18.00 three\n13:00-15:00 four\n9:00\u201311:00 five"
+
+
 class ScriptedModel(BaseLlm):
     """Plays fixed tool calls instead of Gemini and keeps what it was sent."""
 
     model: str = "scripted"
     calls: list
+    last_word: str | None = "done"
     seen: list = []
 
     async def generate_content_async(self, llm_request, stream=False):
         self.seen.append(llm_request.model_copy(deep=True))
         step = len(self.seen) - 1
+        if step == len(self.calls) and self.last_word is None:
+            yield LlmResponse(error_code="MODEL_RETURNED_NO_CONTENT", error_message="empty")
+            return
         part = types.Part(text="done")
         if step < len(self.calls):
             name, args = self.calls[step]
@@ -92,7 +99,7 @@ def before_the_exams(monkeypatch):
 @pytest.fixture
 def site(monkeypatch):
     """A department site with one timetable, read by the scripted model."""
-    state = {"posts": [NEW, OLD], "calls": scripted_reading(), "pdf": b"%PDF-1.7 timetable", "models": []}
+    state = {"posts": [NEW, OLD], "calls": scripted_reading(), "pdf": b"%PDF-1.7 timetable", "models": [], "text": PRINTED}
     real_run_agent = exam_agent.run_agent
 
     def run_agent(*args, **kwargs):
@@ -104,6 +111,7 @@ def site(monkeypatch):
     monkeypatch.setattr(exam_agent, "fetch_posts", lambda url: state["posts"])
     monkeypatch.setattr(exam_agent, "download_pdf", lambda url, found_on: state["pdf"])
     monkeypatch.setattr(exam_agent, "run_agent", run_agent)
+    monkeypatch.setattr(exam_agent, "pdf_text", lambda pdf: state["text"])
     return state
 
 
@@ -185,6 +193,16 @@ def test_newer_timetable_that_is_refused_hides_the_old_dates(db, site):
     assert response["timetable"]["read"] is False
     assert response["timetable"]["url"] == NEW.url
     assert response["data"] == []
+
+
+@pytest.mark.parametrize("pdf", [b"%PDF-1.7 last winter", None])
+def test_last_years_timetable_counts_as_none(db, site, pdf):
+    add_student(db)
+    old = exam_agent.Post(1, "Χειμερινό 2025-2026", f"{SITE}/1", "2026-01-08T08:00:00", "2026-01-08T08:00:00", "", [PDF_URL])
+    site["posts"], site["pdf"] = [old], pdf
+    site["calls"] = scripted_reading([row("ΓΕΩΡΓΙΑ ΑΚΡΙΒΕΙΑΣ", "ΔΕΥΤΕΡΑ", "2026-01-19")], old)[: 4 if pdf else 2]
+    exam_agent.check_department("D1")
+    assert get_exams(db)["timetable"] is None
 
 
 def test_local_pdf_is_read_when_the_site_refuses(db, site):
@@ -272,6 +290,7 @@ def test_moved_exams_are_pushed_once_per_waiting_student(db, site, monkeypatch):
     later = [dict(r) for r in ROWS]
     later[1].update(weekday="ΤΡΙΤΗ", date="2027-02-09")
     later[2].update(starts_at="12:00", ends_at="14:00")
+    site["text"] = PRINTED.replace("16.00 - 18.00", "12:00-14:00")
     later[3].update(date="2027-02-10")  # was doubtful, so it is not news
     newer = exam_agent.Post(3, "Τροποποίηση", f"{SITE}/3", "2026-12-20T10:00:00", "2026-12-20T10:00:00", "", [PDF_URL])
     site["posts"], site["calls"] = [newer, NEW, OLD], scripted_reading(later, newer)
@@ -305,6 +324,7 @@ def test_rows_without_a_time_are_dropped_and_broken_rows_go_back_to_the_agent(db
     add_student(db)
     by_assignment = row("ΑΓΡΟΤΙΚΗ ΠΟΛΙΤΙΚΗ", "ΔΕΥΤΕΡΑ", "2027-02-15", start=None, end=None)
     broken = {"printed_title": "ΓΕΩΡΓΙΑ ΑΚΡΙΒΕΙΑΣ"}
+    site["text"] = "09:00-11:00 one"
     site["calls"] = scripted_reading([broken]) + scripted_reading([ROWS[0], by_assignment])[3:]
     exam_agent.check_department("D1")
 
@@ -362,10 +382,66 @@ def test_slots_of_a_merged_cell_are_found():
     assert exam_agent.find_missing_slots(MERGED_CELL, rows) == []
 
 
-def test_nothing_is_shown_as_fact_while_a_slot_is_missing(db, site, monkeypatch):
+def test_an_incomplete_reading_is_repeated_the_next_day(db, site):
     add_student(db)
-    site["calls"] = scripted_reading([ROWS[0]])
-    monkeypatch.setattr(exam_agent, "pdf_text", lambda pdf: "09:00-11:00 one\n12:00-14:00")
+    site["calls"] = scripted_reading(ROWS[1:])
+    exam_agent.check_department("D1")
+    assert all(exam["doubtful_date"] for exam in get_exams(db)["data"])
+
+    site["calls"] = scripted_reading()
+    exam_agent.check_department("D1")
+    exams = {exam["course_code"]: exam for exam in get_exams(db)["data"]}
+    assert exams["C1"]["doubtful_date"] is False
+
+    exam_agent.check_department("D1")
+    assert len(site["models"]) == 2, "complete now, so the model is not called again"
+
+
+def test_a_course_printed_twice_is_named_when_it_was_submitted_once():
+    text = "09:00-11:00  ΑΓΓΛΙΚΑ ΕΙΔΙΚΟΥ ΣΚΟΠΟΥ  A\n09:00-11:00  ΑΓΓΛΙΚΑ ΕΙΔΙΚΟΥ ΣΚΟΠΟΥ *  B\n09:00-11:00  ΓΕΝΙΚΗ ΓΕΩΡΓΙΑ  Γ"
+    rows = [
+        exam_agent.ExamRow(**row("ΓΕΝΙΚΗ ΓΕΩΡΓΙΑ", "ΠΕΜΠΤΗ", "2027-02-18")),
+        exam_agent.ExamRow(**row("ΑΓΓΛΙΚΑ ΕΙΔΙΚΟΥ ΣΚΟΠΟΥ", "ΠΕΜΠΤΗ", "2027-02-18")),
+    ]
+    count, hint = exam_agent.find_missing_slots(text, rows)
+    assert count == "09:00 is printed 3 times as a start, you submitted 2."
+    assert "ΑΓΓΛΙΚΑ ΕΙΔΙΚΟΥ ΣΚΟΠΟΥ *" in hint
+
+
+def test_an_agent_that_goes_silent_is_asked_once_more(db, site, monkeypatch):
+    add_student(db)
+
+    class SilentAtFirst(ScriptedModel):
+        async def generate_content_async(self, llm_request, stream=False):
+            if not self.seen:
+                self.seen.append(llm_request)
+                self.calls.insert(0, None)
+                yield LlmResponse(error_code="MODEL_RETURNED_NO_CONTENT", error_message="empty")
+                return
+            async for response in super().generate_content_async(llm_request, stream):
+                yield response
+
+    monkeypatch.setitem(globals(), "ScriptedModel", SilentAtFirst)
+    exam_agent.check_department("D1")
+    assert db.query(models.Exam).count() == len(ROWS)
+
+
+def test_a_run_that_ends_without_a_last_word_keeps_its_exams(db, site, monkeypatch):
+    add_student(db)
+    monkeypatch.setattr(ScriptedModel.model_fields["last_word"], "default", None)
+    ScriptedModel.model_rebuild(force=True)
+    try:
+        exam_agent.check_department("D1")
+    finally:
+        monkeypatch.undo()
+        ScriptedModel.model_rebuild(force=True)
+    assert db.query(models.Exam).count() == len(ROWS)
+
+
+@pytest.mark.parametrize("text", ["09:00-11:00 one\n12:00-14:00", "", "a scan without times"])
+def test_nothing_is_shown_as_fact_unless_the_slots_were_checked(db, site, text):
+    add_student(db)
+    site["calls"], site["text"] = scripted_reading([ROWS[0]]), text
     exam_agent.check_department("D1")
     (exam,) = get_exams(db)["data"]
     assert (exam["needs_confirmation"], exam["doubtful_date"]) == (True, True)

@@ -115,7 +115,7 @@ class ExamTimetable(Base):
     url = Column(String, nullable=False)
     # False when the site published a timetable that could not be read.
     read = Column(Boolean, nullable=False)
-    # Newest edit among the department's exam posts. Unchanged means nothing to read.
+    # Newest edit among the department's exam posts. Unchanged means nothing to read, empty means read again.
     posts_modified = Column(String, nullable=False)
     checked_at = Column(DateTime(timezone=True), nullable=False)
 

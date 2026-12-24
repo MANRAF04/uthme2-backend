@@ -191,7 +191,9 @@ without course codes. Every day at 07:00 `check_exam_timetables` runs on the `no
    or lies far from every other exam day, is kept but marked as doubtful, also when the agent then
    submits another date. Code also counts how often
    each start time is printed in the PDF. If exams are still missing at the end, for example a
-   course whose merged cell covers several slots, every date of that timetable is marked as doubtful.
+   course whose merged cell covers several slots, every date of that timetable is marked as doubtful
+   and the document is read again the next day. The same marks apply when the PDF text does not show
+   the times, because then nothing can be counted.
    A title marked `(ΕΜ)` is the extra exam (εμβόλιμη) of that course. It matches the course and gets
    a note that only students beyond the normal duration of studies may sit it.
 4. `POST /api/exams` matches the rows to the courses the student has not passed. An equal title is
@@ -211,8 +213,8 @@ Find the department codes with `SELECT department_code, count(*) FROM users GROU
 
 ### Before release
 
-The gate reads three real timetables with the real model and fails if an exam is wrong, missing or
-matched to another course. Run it after every change to the model or the prompt, and keep `EXAM_SOURCES` empty until
+The gate reads three real timetables with the real model and fails if an exam is wrong or missing,
+or if more than a tenth are only shown as "please confirm". Results vary a little, so run it more than once. Run it after every change to the model or the prompt, and keep `EXAM_SOURCES` empty until
 it passes:
 
 ```
