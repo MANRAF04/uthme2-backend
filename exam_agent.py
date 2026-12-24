@@ -28,7 +28,7 @@ from bs4 import BeautifulSoup
 from pydantic import BaseModel, Field, ValidationError
 
 from database import SessionLocal
-from exams import ATHENS_TZ, normalize_title
+from exams import ATHENS_TZ, INTERIM_NOTE, is_interim, normalize_title
 from models import Exam, ExamTimetable, Grade, User
 
 MODEL = "gemini-3.5-flash-lite"
@@ -376,9 +376,10 @@ def review(rows: list[ExamRow], post: Post, document_url: str, courses: dict[str
             warnings.append(f"{row.printed_title}: course {row.course_code} does not exist")
 
         starts_at = datetime.combine(day, start, tzinfo=ATHENS_TZ)
+        note = row.note or (INTERIM_NOTE if is_interim(row.printed_title) else None)
         key = (normalize_title(row.printed_title), starts_at)
         # The same exam can be printed once for everyone and once with a condition.
-        if key in exams and row.note:
+        if key in exams and note:
             continue
         exams[key] = Exam(
             printed_title=row.printed_title.strip(),
@@ -386,7 +387,7 @@ def review(rows: list[ExamRow], post: Post, document_url: str, courses: dict[str
             starts_at=starts_at,
             ends_at=datetime.combine(day, end, tzinfo=ATHENS_TZ) if end and end > start else None,
             room=row.room,
-            note=row.note,
+            note=note,
             doubtful=bool(problems),
             source_url=document_url,
         )

@@ -191,6 +191,8 @@ without course codes. Every day at 07:00 `check_exam_timetables` runs on the `no
    submits another date. Code also counts how often
    each start time is printed in the PDF. If exams are still missing at the end, for example a
    course whose merged cell covers several slots, every date of that timetable is marked as doubtful.
+   A title marked `(ΕΜ)` is the extra exam (εμβόλιμη) of that course. It matches the course and gets
+   a note that only students beyond the normal duration of studies may sit it.
 4. `POST /api/exams` matches the rows to the courses the student has not passed. An equal title is
    certain. A match made by the agent, or a doubtful date, goes out as `needs_confirmation`, and
    `doubtful_date` tells the app which of the two it is.

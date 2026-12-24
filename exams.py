@@ -1,5 +1,6 @@
 """Matches the exam timetable of a department to the courses a student has not passed."""
 
+import re
 import unicodedata
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -11,10 +12,18 @@ ATHENS_TZ = ZoneInfo("Europe/Athens")
 # Greek documents often contain Latin letters that look the same.
 _LOOKALIKES = str.maketrans("ABEHIKMNOPTXYZ", "ΑΒΕΗΙΚΜΝΟΡΤΧΥΖ")
 
+# (ΕΜ) after a title: the extra exam (εμβόλιμη) of that course, in Greek or Latin letters.
+_INTERIM_MARK = re.compile(r"\(\s*[ΕE][ΜM]\s*\)\s*$")
+INTERIM_NOTE = "Εμβόλιμη εξέταση, μόνο για φοιτητές επί πτυχίω"
+
+
+def is_interim(printed_title: str) -> bool:
+    return _INTERIM_MARK.search(printed_title) is not None
+
 
 def normalize_title(title: str) -> str:
     """Drops everything that differs between two spellings of one title: case, accents, spaces, punctuation."""
-    decomposed = unicodedata.normalize("NFD", title.replace("&", " ΚΑΙ "))
+    decomposed = unicodedata.normalize("NFD", _INTERIM_MARK.sub("", title).replace("&", " ΚΑΙ "))
     letters = "".join(c for c in decomposed if c.isalnum())
     return letters.upper().translate(_LOOKALIKES)
 

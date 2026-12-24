@@ -304,6 +304,21 @@ def test_a_questioned_date_does_not_become_a_fact_when_the_agent_changes_it(db, 
     assert exams["C1"]["doubtful_date"] is False
 
 
+def test_interim_exams_match_their_course_and_say_who_may_sit_them():
+    rows = [
+        row("Προχωρημένη Ηλεκτρονική", "Πέμπτη", "2027-02-18", "15:00", "18:00"),
+        row("Προχωρημένη Ηλεκτρονική (ΕΜ)", "Πέμπτη", "2027-02-18", "15:00", "18:00"),
+        row("Λογισμός ΙΙ (EM)", "Τρίτη", "2027-02-16", "12:00", "15:00"),
+    ]
+    exams, warnings = exam_agent.review([exam_agent.ExamRow(**r) for r in rows], NEW, PDF_URL, {})
+    assert warnings == []
+    assert [(exam.printed_title, exam.note) for exam in exams] == [
+        ("Προχωρημένη Ηλεκτρονική", None),
+        ("Λογισμός ΙΙ (EM)", main.exams.INTERIM_NOTE),
+    ]
+    assert main.exams.match_course("Λογισμός ΙΙ (EM)", None, {"M2": "Λογισμός ΙΙ"}) == ("M2", True)
+
+
 def test_slots_of_a_merged_cell_are_found():
     rows = [
         exam_agent.ExamRow(**row("Προγραμματισμός Ι (Ε)", "Τετάρτη", "2027-02-24", "09:00", "12:00")),
