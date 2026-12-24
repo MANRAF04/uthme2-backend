@@ -36,7 +36,7 @@ service definitions. The app reads plain environment variables, never a `.env` f
 | `BOT_PASSWORD` | worker | Same |
 | `FIREBASE_CREDENTIALS_FILE` | notifier | Path to the mounted service account JSON. Defaults to `/app/secrets/firebase-service-account.json` |
 | `FIREBASE_CREDENTIALS_JSON` | notifier | Alternative to the file, the whole JSON key as one value. The file wins if both are present |
-| `EXAM_SOURCES` | notifier | `<department_code>=<site>,...`, for example `123=https://agrtec.uth.gr`. Empty turns the exam feature off |
+| `EXAM_SOURCES` | notifier | `<department_code>=<site>,...`, for example `123=https://www.e-ce.uth.gr`. Empty turns the exam feature off |
 | `GOOGLE_API_KEY` | notifier | Gemini key for the exam agent |
 
 Generate the Fernet key with:
@@ -186,13 +186,17 @@ without course codes. Every day at 07:00 `check_exam_timetables` runs on the `no
 2. Otherwise the agent picks the timetable in force, reads its PDF and submits the rows. It sees
    public posts and the course titles of the department, never a student. Its tools write nothing,
    and it can only open PDFs on `*.uth.gr` that the posts link to.
-3. Code reviews the rows. A date that contradicts its weekday, or lies far from every other exam
-   day, is kept but marked as doubtful.
+3. Code reviews the rows and sends problems back to the agent. A date that contradicts its weekday,
+   or lies far from every other exam day, is kept but marked as doubtful, also when the agent then
+   submits another date. Code also counts how often
+   each start time is printed in the PDF. If exams are still missing at the end, for example a
+   course whose merged cell covers several slots, every date of that timetable is marked as doubtful.
 4. `POST /api/exams` matches the rows to the courses the student has not passed. An equal title is
    certain. A match made by the agent, or a doubtful date, goes out as `needs_confirmation`, and
    `doubtful_date` tells the app which of the two it is.
 
-If the timetable in force cannot be downloaded, the older dates are hidden and the app gets only
+Downloads name the post that links to the file (`Referer`), which e-ce.uth.gr requires. If the
+timetable in force still cannot be downloaded, the older dates are hidden and the app gets only
 the link (`timetable.read = false`). For such a site, download the PDF in a browser and run this
 in the notifier container:
 
@@ -204,8 +208,8 @@ Find the department codes with `SELECT department_code, count(*) FROM users GROU
 
 ### Before release
 
-The gate reads two real timetables with the real model and fails if any date shown as fact is
-wrong. Run it after every change to the model or the prompt, and keep `EXAM_SOURCES` empty until
+The gate reads three real timetables with the real model and fails if an exam is wrong, missing or
+matched to another course. Run it after every change to the model or the prompt, and keep `EXAM_SOURCES` empty until
 it passes:
 
 ```
@@ -216,7 +220,7 @@ For any other department it prints what the agent reads, to compare with the PDF
 no database and stores nothing. The PDF is optional, for sites that refuse downloads:
 
 ```
-GOOGLE_API_KEY=... python -m tests.exam_gate https://www.e-ce.uth.gr timetable.pdf
+GOOGLE_API_KEY=... python -m tests.exam_gate https://food.uth.gr timetable.pdf
 ```
 
 ## Tests

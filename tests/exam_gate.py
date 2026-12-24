@@ -1,28 +1,34 @@
-"""Accuracy gate for the exam agent: reads the two real timetables with the real model.
+"""Accuracy gate for the exam agent: reads three real timetables with the real model.
 
 GOOGLE_API_KEY=... python -m tests.exam_gate
 GOOGLE_API_KEY=... python -m tests.exam_gate <site> [timetable.pdf]   prints one timetable to check by eye
 
 The answers in fixtures/exam_timetables.json were checked by hand on 24 December 2026.
-Fails when any date shown as fact is wrong. Run it before release and after every change to the model or prompt.
+Fails when an exam is wrong, missing or matched to another course. Run it before release and after every change to the model or prompt.
 """
 
 import json
 import os
 import pathlib
+import re
 import sys
 
 os.environ.setdefault("DB_PASSWORD", "unused")
 
 import exam_agent
-from exams import normalize_title
+from exams import match_course, normalize_title
 
 FIXTURE = pathlib.Path(__file__).parent / "fixtures" / "exam_timetables.json"
 
 
+# Marks some departments print after a title. The agent gets the titles without them, so it has to match.
+MARK = re.compile(r"\s*\((?:ΕΜ|EM|Ε|Θ\.)\)$")
+
+
 def check(site: str, expected: dict) -> bool:
     titles = {normalize_title(title): title for _, title in expected["exams"]}
-    courses = {str(number): title for number, title in enumerate(titles.values(), start=1)}
+    unmarked = {normalize_title(MARK.sub("", title)): MARK.sub("", title) for title in titles.values()}
+    courses = {f"C{number}": title for number, title in enumerate(unmarked.values(), start=1)}
     reading = exam_agent.run_agent(exam_agent.fetch_posts(site), courses)
 
     post_id = reading.post.id if reading.post else None
@@ -42,7 +48,19 @@ def check(site: str, expected: dict) -> bool:
         for title, start in sorted(rows):
             print(f"  {label}: {start} {titles.get(title, title)}")
     print("  doubtful:", [f"{exam.printed_title} {exam.starts_at:%Y-%m-%d %H:%M}" for exam in reading.exams if exam.doubtful])
-    return not wrong
+
+    wrong_course, unmatched, certain = [], [], 0
+    for exam in reading.exams:
+        match = match_course(exam.printed_title, exam.course_code, courses)
+        if match is None:
+            unmatched.append(exam.printed_title)
+        elif normalize_title(courses[match[0]]) != normalize_title(MARK.sub("", exam.printed_title)):
+            wrong_course.append(f"{exam.printed_title} -> {courses[match[0]]}")
+        else:
+            certain += match[1]
+    print(f"  courses: {certain} by equal title, {len(reading.exams) - certain - len(unmatched) - len(wrong_course)} by the agent")
+    print(f"  wrong course: {wrong_course}\n  no course: {unmatched}")
+    return not wrong and not missing and not wrong_course
 
 
 def show(site: str, pdf: bytes | None) -> None:

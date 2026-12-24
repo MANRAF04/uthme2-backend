@@ -102,7 +102,7 @@ def site(monkeypatch):
     monkeypatch.setenv("EXAM_SOURCES", f"D1={SITE}")
     monkeypatch.setattr(exam_agent, "SECONDS_BETWEEN_CALLS", 0)
     monkeypatch.setattr(exam_agent, "fetch_posts", lambda url: state["posts"])
-    monkeypatch.setattr(exam_agent, "download_pdf", lambda url: state["pdf"])
+    monkeypatch.setattr(exam_agent, "download_pdf", lambda url, found_on: state["pdf"])
     monkeypatch.setattr(exam_agent, "run_agent", run_agent)
     return state
 
@@ -283,6 +283,72 @@ def test_rows_without_a_time_are_dropped_and_broken_rows_go_back_to_the_agent(db
     assert "error" in first
     assert second["warnings"] == ["ΑΓΡΟΤΙΚΗ ΠΟΛΙΤΙΚΗ: dropped, it has no start time"]
     assert [exam["course_code"] for exam in get_exams(db)["data"]] == ["C1"]
+
+
+MERGED_CELL = """
+ 24/02/27   Τετάρτη   09:00-12:00     Προγραμματισμός Ι (Ε)    Α
+                      12:00-15:00
+                      15.00 - 18.00   Ψηφιακά Συστήματα VLSI   Γ
+"""
+
+
+def test_a_questioned_date_does_not_become_a_fact_when_the_agent_changes_it(db, site):
+    add_student(db)
+    guessed = [dict(r) for r in ROWS]
+    guessed[3].update(date="2027-02-10")
+    site["calls"] = scripted_reading() + scripted_reading(guessed)[3:]
+    exam_agent.check_department("D1")
+    exams = {exam["course_code"]: exam for exam in get_exams(db)["data"]}
+    assert exams["C4"]["starts_at"].startswith("2027-02-10")
+    assert exams["C4"]["doubtful_date"] is True
+    assert exams["C1"]["doubtful_date"] is False
+
+
+def test_slots_of_a_merged_cell_are_found():
+    rows = [
+        exam_agent.ExamRow(**row("Προγραμματισμός Ι (Ε)", "Τετάρτη", "2027-02-24", "09:00", "12:00")),
+        exam_agent.ExamRow(**row("Ψηφιακά Συστήματα VLSI", "Τετάρτη", "2027-02-24", "15:00", "18:00")),
+    ]
+    count, hint = exam_agent.find_missing_slots(MERGED_CELL, rows)
+    assert count == "12:00 is printed 1 times as a start, you submitted 0."
+    assert "The slot 12:00-15:00 is printed without a title" in hint and "Προγραμματισμός Ι (Ε)" in hint
+
+    rows.append(exam_agent.ExamRow(**row("Προγραμματισμός Ι (Ε)", "Τετάρτη", "2027-02-24", "12:00", "15:00")))
+    assert exam_agent.find_missing_slots(MERGED_CELL, rows) == []
+
+
+def test_nothing_is_shown_as_fact_while_a_slot_is_missing(db, site, monkeypatch):
+    add_student(db)
+    site["calls"] = scripted_reading([ROWS[0]])
+    monkeypatch.setattr(exam_agent, "pdf_text", lambda pdf: "09:00-11:00 one\n12:00-14:00")
+    exam_agent.check_department("D1")
+    (exam,) = get_exams(db)["data"]
+    assert (exam["needs_confirmation"], exam["doubtful_date"]) == (True, True)
+
+
+def test_download_names_the_post_and_keeps_out_other_files(monkeypatch):
+    asked = []
+
+    class Response:
+        def __init__(self, status, content):
+            self.status_code, self.raw = status, self
+            self.read = lambda size, decode_content: content
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+    def get(url, **options):
+        asked.append(options)
+        return answers.pop(0)
+
+    monkeypatch.setattr(exam_agent.requests, "get", get)
+    answers = [Response(200, b"%PDF-1.7"), Response(403, b""), Response(302, b""), Response(200, b"<html>")]
+    assert [exam_agent.download_pdf(PDF_URL, NEW.url) for _ in range(4)] == [b"%PDF-1.7", None, None, None]
+    assert asked[0]["headers"] == {"Referer": NEW.url}
+    assert asked[0]["allow_redirects"] is False
 
 
 def test_unknown_course_code_is_dropped_without_doubting_the_date():
