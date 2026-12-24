@@ -530,6 +530,29 @@ def test_titles_match_across_spellings():
     assert normalize_title("ΠΟΛΕΟΔΟΜΙΑ Ι") != normalize_title("ΠΟΛΕΟΔΟΜΙΑ ΙΙΙ")
 
 
+@pytest.mark.parametrize(
+    "portal",
+    [
+        "ΣΥΣΤΗΜΑΤΑ ΡΑΝΤΑΡ ΚΑΙ ΤΗΛΕΠΙΣΚΟΠΗΣΗ",
+        "ΣYΣTHMATA PANTAP KAI THΛEΠIΣKOΠHΣH",
+        "Συστήματα Ραvτάρ και Τηλεπισκόπηση",
+        "Σuστήματα Ραντάρ και Τηλεπισκόπnση",
+        "\N{N-ARY SUMMATION}ΥΣΤΗΜΑΤΑ ΡΑΝΤΑΡ ΚΑΙ ΤΗΛΕΠΙΣΚΟΠΗΣΗ",
+        "ΣΥΣΤΗΜΑΤΑ\N{NO-BREAK SPACE}ΡΑΝΤΑΡ ΚΑΙ ΤΗΛΕΠΙ\N{SOFT HYPHEN}ΣΚΟΠΗΣΗ\N{ZERO WIDTH SPACE}",
+    ],
+)
+def test_letters_that_only_look_different_to_a_computer_match(portal):
+    courses = {"R": portal}
+    assert main.exams.match_course("Συστήματα Ραντάρ και Τηλεπισκόπηση", "R", courses) == ("R", True)
+
+
+def test_latin_names_and_numerals_keep_their_meaning():
+    assert normalize_title("Αλγόριθμοι CAD") == normalize_title("ΑΛΓΟΡΙΘΜΟΙ cad")
+    assert normalize_title("Ψηφιακά Συστήματα VLSI") == normalize_title("ΨΗΦΙΑΚΑ ΣΥΣΤΗΜΑΤΑ vlsi")
+    assert normalize_title("Προγραμματισμός (Matlab)") == normalize_title("ΠΡΟΓΡΑΜΜΑΤΙΣΜΟΣ (MATLAB)")
+    assert normalize_title("Λογισμός I") == normalize_title("ΛΟΓΙΣΜΟΣ Ι") != normalize_title("ΛΟΓΙΣΜΟΣ ΙΙ")
+
+
 def test_summer_exams_carry_the_summer_offset(db):
     user = add_student(db)
     start = datetime(2027, 6, 14, 9, 0, tzinfo=ATHENS_TZ)
