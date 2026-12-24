@@ -97,7 +97,7 @@ def before_the_exams(monkeypatch):
 
 
 @pytest.fixture
-def site(monkeypatch):
+def site(db, monkeypatch):
     """A department site with one timetable, read by the scripted model."""
     state = {"posts": [NEW, OLD], "calls": scripted_reading(), "pdf": b"%PDF-1.7 timetable", "models": [], "text": PRINTED}
     real_run_agent = exam_agent.run_agent
@@ -106,7 +106,8 @@ def site(monkeypatch):
         state["models"].append(ScriptedModel(calls=state["calls"], seen=[]))
         return real_run_agent(*args, **kwargs, model=state["models"][-1])
 
-    monkeypatch.setenv("EXAM_SOURCES", f"D1={SITE}")
+    db.add(models.ExamSource(department_code="D1", site=f"{SITE}/"))
+    db.commit()
     monkeypatch.setattr(exam_agent, "SECONDS_BETWEEN_CALLS", 0)
     monkeypatch.setattr(exam_agent, "fetch_posts", lambda url: state["posts"])
     monkeypatch.setattr(exam_agent, "download_pdf", lambda url, found_on: state["pdf"])
@@ -358,15 +359,34 @@ def test_interim_exams_match_their_course_and_say_who_may_sit_them():
     rows = [
         row("Προχωρημένη Ηλεκτρονική", "Πέμπτη", "2027-02-18", "15:00", "18:00"),
         row("Προχωρημένη Ηλεκτρονική (ΕΜ)", "Πέμπτη", "2027-02-18", "15:00", "18:00"),
-        row("Λογισμός ΙΙ (EM)", "Τρίτη", "2027-02-16", "12:00", "15:00"),
+        row("Λογισμός ΙΙ (EM)", "Τρίτη", "2027-02-16", "12:00", "15:00", note="Προφορικά"),
     ]
     exams, warnings = exam_agent.review([exam_agent.ExamRow(**r) for r in rows], NEW, PDF_URL, {})
     assert warnings == []
     assert [(exam.printed_title, exam.note) for exam in exams] == [
         ("Προχωρημένη Ηλεκτρονική", None),
-        ("Λογισμός ΙΙ (EM)", main.exams.INTERIM_NOTE),
+        ("Λογισμός ΙΙ (EM)", f"{main.exams.INTERIM_NOTE}. Προφορικά"),
     ]
     assert main.exams.match_course("Λογισμός ΙΙ (EM)", None, {"M2": "Λογισμός ΙΙ"}) == ("M2", True)
+
+
+@pytest.mark.parametrize("semester, restricted", [(9, True), (11, False)])
+def test_interim_exams_are_no_next_exam_or_clash_for_regular_students(db, semester, restricted):
+    user = add_student(db, courses={"M2": "Λογισμός ΙΙ", "F": "Φυσική"})
+    db.query(models.Grade).update({"semester": semester})
+    start = datetime(2027, 2, 9, 12, 0, tzinfo=ATHENS_TZ)
+    for title in ("Λογισμός ΙΙ (ΕΜ)", "Φυσική"):
+        db.add(models.Exam(department_code="D1", printed_title=title, starts_at=start, doubtful=False, source_url=PDF_URL))
+    db.commit()
+    interim, regular = main.exams.upcoming_exams(db, user)
+    assert (interim["restricted"], regular["restricted"]) == (restricted, False)
+    assert bool(interim["clashes_with"]) is bool(regular["clashes_with"]) is not restricted
+
+
+def test_only_departments_in_the_table_are_checked(db, site):
+    assert exam_agent.watched_departments() == ["D1"]
+    with pytest.raises(ValueError, match="D9 is not in exam_sources"):
+        exam_agent.check_department("D9")
 
 
 def test_slots_of_a_merged_cell_are_found():

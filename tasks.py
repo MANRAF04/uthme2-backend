@@ -74,7 +74,7 @@ def notify_graded_courses(self, trigger_user_id: int, courses: list):
 @app.task
 def check_exam_timetables():
     """Reads new or changed exam timetables, then tells students whose exams moved."""
-    for department_code in exam_agent.sources():
+    for department_code in exam_agent.watched_departments():
         try:
             moved = exam_agent.check_department(department_code)
         except Exception as e:

@@ -5,6 +5,8 @@ import unicodedata
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import func
+
 from models import Exam, Grade
 
 ATHENS_TZ = ZoneInfo("Europe/Athens")
@@ -15,6 +17,11 @@ _LOOKALIKES = str.maketrans("ABEHIKMNOPTXYZ", "ΑΒΕΗΙΚΜΝΟΡΤΧΥΖ")
 # (ΕΜ) after a title: the extra exam (εμβόλιμη) of that course, in Greek or Latin letters.
 _INTERIM_MARK = re.compile(r"\(\s*[ΕE][ΜM]\s*\)\s*$")
 INTERIM_NOTE = "Εμβόλιμη εξέταση, μόνο για φοιτητές επί πτυχίω"
+
+
+# Regular studies last 10 semesters at ECE, the only department known to print (ΕΜ).
+# shortcut: one limit for everyone, store it per department if a four year one starts using the mark.
+REGULAR_SEMESTERS = 10
 
 
 def is_interim(printed_title: str) -> bool:
@@ -49,6 +56,7 @@ def match_course(printed_title: str, course_code: str | None, courses: dict[str,
 def upcoming_exams(db, user) -> list[dict]:
     now = datetime.now(ATHENS_TZ)
     courses = unpassed_courses(db, user.id)
+    semester = db.query(func.max(Grade.semester)).filter(Grade.user_id == user.id).scalar() or 0
     rows = (
         db.query(Exam)
         .filter(Exam.department_code == user.department_code)
@@ -65,6 +73,11 @@ def upcoming_exams(db, user) -> list[dict]:
         if match and (_end(exam) >= now or (exam.doubtful and period_is_on)):
             matched.append((exam, *match))
 
+    # The portal's semester could mean something else for older students, so these exams stay listed.
+    restricted = {
+        exam.id for exam, _, _ in matched if is_interim(exam.printed_title) and semester <= REGULAR_SEMESTERS
+    }
+
     return [
         {
             "id": exam.id,
@@ -77,8 +90,11 @@ def upcoming_exams(db, user) -> list[dict]:
             "note": exam.note,
             "needs_confirmation": exam.doubtful or not is_certain,
             "doubtful_date": exam.doubtful,
+            "restricted": exam.id in restricted,
             "clashes_with": [
-                other.id for other, other_code, _ in matched if other_code != code and _overlap(exam, other)
+                other.id
+                for other, other_code, _ in matched
+                if other_code != code and not {exam.id, other.id} & restricted and _overlap(exam, other)
             ],
             "source_url": exam.source_url,
         }

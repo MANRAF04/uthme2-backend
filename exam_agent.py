@@ -12,7 +12,6 @@ the agent still finds the post, but reads the given file instead.
 """
 
 import asyncio
-import os
 import re
 import sys
 import time as clock
@@ -29,7 +28,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from database import SessionLocal
 from exams import ATHENS_TZ, INTERIM_NOTE, is_interim, normalize_title
-from models import Exam, ExamTimetable, Grade, User
+from models import Exam, ExamSource, ExamTimetable, Grade, User
 
 MODEL = "gemini-3.5-flash-lite"
 MAX_MODEL_CALLS = 12
@@ -112,19 +111,24 @@ class Reading:
     has_missing_slots: bool = False
 
 
-def sources() -> dict[str, str]:
-    """EXAM_SOURCES="<department_code>=<site>,..." -> {department_code: site}. Empty turns the feature off."""
-    pairs = (entry.split("=", 1) for entry in os.getenv("EXAM_SOURCES", "").split(",") if entry.strip())
-    return {code.strip(): site.strip().rstrip("/") for code, site in pairs}
+def watched_departments() -> list[str]:
+    db = SessionLocal()
+    try:
+        return [code for (code,) in db.query(ExamSource.department_code).order_by(ExamSource.department_code)]
+    finally:
+        db.close()
 
 
 def check_department(department_code: str, local_pdf: bytes | None = None) -> list[dict]:
     """Updates the stored timetable if the site changed. Returns the exams that moved."""
-    posts = fetch_posts(sources()[department_code])
-    posts_modified = max((post.modified for post in posts), default="")
-
     db = SessionLocal()
     try:
+        source = db.get(ExamSource, department_code)
+        if source is None:
+            raise ValueError(f"Department {department_code} is not in exam_sources.")
+        posts = fetch_posts(source.site.rstrip("/"))
+        posts_modified = max((post.modified for post in posts), default="")
+
         timetable = db.get(ExamTimetable, department_code)
         if timetable and timetable.posts_modified == posts_modified and local_pdf is None:
             timetable.checked_at = datetime.now(timezone.utc)
@@ -450,7 +454,8 @@ def review(rows: list[ExamRow], post: Post, document_url: str, courses: dict[str
             warnings.append(f"{row.printed_title}: course {row.course_code} does not exist")
 
         starts_at = datetime.combine(day, start, tzinfo=ATHENS_TZ)
-        note = row.note or (INTERIM_NOTE if is_interim(row.printed_title) else None)
+        condition = INTERIM_NOTE if is_interim(row.printed_title) else None
+        note = ". ".join(filter(None, (condition, row.note))) or None
         key = (normalize_title(row.printed_title), starts_at)
         # The same exam can be printed once for everyone and once with a condition.
         if key in exams and note:

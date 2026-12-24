@@ -36,7 +36,6 @@ service definitions. The app reads plain environment variables, never a `.env` f
 | `BOT_PASSWORD` | worker | Same |
 | `FIREBASE_CREDENTIALS_FILE` | notifier | Path to the mounted service account JSON. Defaults to `/app/secrets/firebase-service-account.json` |
 | `FIREBASE_CREDENTIALS_JSON` | notifier | Alternative to the file, the whole JSON key as one value. The file wins if both are present |
-| `EXAM_SOURCES` | notifier | `<department_code>=<site>,...`, for example `123=https://www.e-ce.uth.gr`. Empty turns the exam feature off |
 | `GOOGLE_API_KEY` | notifier | Gemini key for the exam agent |
 
 Generate the Fernet key with:
@@ -195,7 +194,8 @@ without course codes. Every day at 07:00 `check_exam_timetables` runs on the `no
    and the document is read again the next day. The same marks apply when the PDF text does not show
    the times, because then nothing can be counted.
    A title marked `(ΕΜ)` is the extra exam (εμβόλιμη) of that course. It matches the course and gets
-   a note that only students beyond the normal duration of studies may sit it.
+   a note that only students beyond the normal duration of studies may sit it. For students up to
+   semester 10 it goes out as `restricted`: listed, but neither their next exam nor a clash.
 4. `POST /api/exams` matches the rows to the courses the student has not passed. An equal title is
    certain. A match made by the agent, or a doubtful date, goes out as `needs_confirmation`, and
    `doubtful_date` tells the app which of the two it is.
@@ -209,12 +209,28 @@ in the notifier container:
 python exam_agent.py <department_code> timetable.pdf
 ```
 
-Find the department codes with `SELECT department_code, count(*) FROM users GROUP BY 1`.
+### Departments
+
+The table `exam_sources` lists the departments to check. All of them use the same code, only the
+address of the WordPress site differs. No rows means the feature is off.
+
+```sql
+INSERT INTO exam_sources VALUES ('501', 'https://www.e-ce.uth.gr');
+DELETE FROM exam_sources WHERE department_code = '501';  -- stop checking it
+```
+
+A department code is only known once one of its students has logged in. This lists the ones that
+have students but are not checked yet:
+
+```sql
+SELECT department_code, count(*) FROM users
+WHERE department_code NOT IN (SELECT department_code FROM exam_sources) GROUP BY 1;
+```
 
 ### Before release
 
 The gate reads three real timetables with the real model and fails if an exam is wrong or missing,
-or if more than a tenth are only shown as "please confirm". Results vary a little, so run it more than once. Run it after every change to the model or the prompt, and keep `EXAM_SOURCES` empty until
+or if more than a tenth are only shown as "please confirm". Results vary a little, so run it more than once. Run it after every change to the model or the prompt, and keep `exam_sources` empty until
 it passes:
 
 ```

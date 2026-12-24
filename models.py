@@ -105,6 +105,14 @@ class MenuNotification(Base):
     notified_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
+class ExamSource(Base):
+    """A department whose exam timetables are read. Without rows the feature is off."""
+    __tablename__ = "exam_sources"
+    department_code = Column(String, primary_key=True)
+    # Address of its WordPress site, for example https://www.e-ce.uth.gr
+    site = Column(String, nullable=False)
+
+
 class ExamTimetable(Base):
     """The exam timetable on file for a department, and what its site looked like at the last check."""
     __tablename__ = "exam_timetables"
