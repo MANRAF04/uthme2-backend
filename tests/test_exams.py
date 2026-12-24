@@ -273,6 +273,20 @@ def test_past_exams_are_neither_shown_nor_moved(db):
     assert exam_agent.find_moved([past], [next_period]) == []
 
 
+@pytest.mark.parametrize("today, shown", [((2027, 2, 12), ["C4", "C5", "C3"]), ((2027, 2, 20), [])])
+def test_doubtful_exams_stay_until_the_period_ends(db, site, monkeypatch, today, shown):
+    user = add_student(db)
+    exam_agent.check_department("D1")
+
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(*today, 18, 0, tzinfo=ATHENS_TZ).astimezone(tz)
+
+    monkeypatch.setattr(main.exams, "datetime", Later)
+    assert [exam["course_code"] for exam in main.exams.upcoming_exams(db, user)] == shown
+
+
 def test_titles_match_across_spellings():
     assert normalize_title("ΚΑΙΤΗΛΕΣΚΟΠΙΣΗ *") == normalize_title("και Τηλεσκόπιση")
     assert normalize_title("AΓPOTIKH & ΔΙΕΘΝΕΣ") == normalize_title("Αγροτική και Διεθνές"), "Latin lookalikes"

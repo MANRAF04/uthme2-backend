@@ -47,10 +47,13 @@ def upcoming_exams(db, user) -> list[dict]:
         .all()
     )
 
+    # A doubtful date may be printed too early, so that exam stays until the period is over.
+    period_is_on = any(_end(exam) >= now for exam in rows if not exam.doubtful)
+
     matched = []
     for exam in rows:
         match = match_course(exam.printed_title, exam.course_code, courses)
-        if match and (exam.ends_at or exam.starts_at) >= now:
+        if match and (_end(exam) >= now or (exam.doubtful and period_is_on)):
             matched.append((exam, *match))
 
     return [
@@ -72,6 +75,10 @@ def upcoming_exams(db, user) -> list[dict]:
         }
         for exam, code, is_certain in matched
     ]
+
+
+def _end(exam: Exam) -> datetime:
+    return exam.ends_at or exam.starts_at
 
 
 def _overlap(a: Exam, b: Exam) -> bool:
