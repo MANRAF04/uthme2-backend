@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 # Import our custom modules
+import exams
 import models
 import security
 from database import SessionLocal, engine
@@ -83,6 +84,10 @@ class MenuNotificationsRequest(BaseModel):
     username: str
     password: str
     enabled: bool
+
+class ExamsRequest(BaseModel):
+    username: str
+    password: str
 
 class DeviceRequest(BaseModel):
     username: str
@@ -318,6 +323,27 @@ def get_grades_endpoint(req: LoginRequest, db: Session = Depends(get_db)):
             "task_id": task.id,
             "message": "Grades are being fetched from the university. Please poll the task status."
         }
+
+@app.post("/api/exams")
+def get_exams(req: ExamsRequest, db: Session = Depends(get_db)):
+    """The upcoming exams of the courses this student has not passed yet."""
+    user = authenticate(db, req.username, req.password)
+    db.commit()
+
+    timetable = db.get(models.ExamTimetable, user.department_code) if user.department_code else None
+    if timetable is None:
+        return {"status": "success", "timetable": None, "data": []}
+
+    return {
+        "status": "success",
+        "timetable": {
+            "title": timetable.title,
+            "url": timetable.url,
+            "checked_at": timetable.checked_at.astimezone(ATHENS_TZ).isoformat(),
+            "read": timetable.read,
+        },
+        "data": exams.upcoming_exams(db, user) if timetable.read else [],
+    }
 
 @app.get("/api/task-status/{task_id}")
 def get_task_status(task_id: str):

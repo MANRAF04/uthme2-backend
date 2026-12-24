@@ -1,0 +1,80 @@
+"""Matches the exam timetable of a department to the courses a student has not passed."""
+
+import unicodedata
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from models import Exam, Grade
+
+ATHENS_TZ = ZoneInfo("Europe/Athens")
+
+# Greek documents often contain Latin letters that look the same.
+_LOOKALIKES = str.maketrans("ABEHIKMNOPTXYZ", "ΑΒΕΗΙΚΜΝΟΡΤΧΥΖ")
+
+
+def normalize_title(title: str) -> str:
+    """Drops everything that differs between two spellings of one title: case, accents, spaces, punctuation."""
+    decomposed = unicodedata.normalize("NFD", title.replace("&", " ΚΑΙ "))
+    letters = "".join(c for c in decomposed if c.isalnum())
+    return letters.upper().translate(_LOOKALIKES)
+
+
+def unpassed_courses(db, user_id: int) -> dict[str, str]:
+    """{course_code: title}. A failed attempt does not count once the course is passed."""
+    rows = db.query(Grade.course_code, Grade.subject_name, Grade.passed).filter(Grade.user_id == user_id).all()
+    passed = {code for code, _, is_passed in rows if is_passed}
+    return {code: title for code, title, _ in rows if code not in passed}
+
+
+def match_course(printed_title: str, course_code: str | None, courses: dict[str, str]) -> tuple[str, bool] | None:
+    """Returns (course_code, is_certain). Only an equal title is certain, the agent's own match is not."""
+    printed = normalize_title(printed_title)
+    for code, title in courses.items():
+        if normalize_title(title) == printed:
+            return code, True
+    if course_code in courses:
+        return course_code, False
+    return None
+
+
+def upcoming_exams(db, user) -> list[dict]:
+    now = datetime.now(ATHENS_TZ)
+    courses = unpassed_courses(db, user.id)
+    rows = (
+        db.query(Exam)
+        .filter(Exam.department_code == user.department_code)
+        .order_by(Exam.starts_at, Exam.id)
+        .all()
+    )
+
+    matched = []
+    for exam in rows:
+        match = match_course(exam.printed_title, exam.course_code, courses)
+        if match and (exam.ends_at or exam.starts_at) >= now:
+            matched.append((exam, *match))
+
+    return [
+        {
+            "id": exam.id,
+            "course_code": code,
+            "title": courses[code],
+            "printed_title": exam.printed_title,
+            "starts_at": exam.starts_at.astimezone(ATHENS_TZ).isoformat(),
+            "ends_at": exam.ends_at.astimezone(ATHENS_TZ).isoformat() if exam.ends_at else None,
+            "room": exam.room,
+            "note": exam.note,
+            "needs_confirmation": exam.doubtful or not is_certain,
+            "clashes_with": [
+                other.id for other, other_code, _ in matched if other_code != code and _overlap(exam, other)
+            ],
+            "source_url": exam.source_url,
+        }
+        for exam, code, is_certain in matched
+    ]
+
+
+def _overlap(a: Exam, b: Exam) -> bool:
+    if a.starts_at == b.starts_at:
+        return True
+    first, second = sorted((a, b), key=lambda exam: exam.starts_at)
+    return first.ends_at is not None and second.starts_at < first.ends_at

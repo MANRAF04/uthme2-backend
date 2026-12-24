@@ -1,0 +1,276 @@
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi import HTTPException
+from google.adk.models import BaseLlm, LlmResponse
+from google.genai import types
+
+import exam_agent
+import exam_notifications
+import main
+import models
+import security
+from exams import ATHENS_TZ, normalize_title
+
+SITE = "https://agrtec.uth.gr"
+PDF_URL = f"{SITE}/wp-content/uploads/new.pdf"
+OLD = exam_agent.Post(1, "Πρόγραμμα Εξεταστικής", f"{SITE}/1", "2026-12-08T08:00:00", "2026-12-08T08:00:00", "", [f"{SITE}/old.pdf"])
+NEW = exam_agent.Post(2, "Νέο Πρόγραμμα Εξεταστικής", f"{SITE}/2", "2026-12-17T10:00:00", "2026-12-17T10:00:00", "", [PDF_URL])
+
+
+def row(title, weekday, day, start="09:00", end="11:00", **extra):
+    return {"printed_title": title, "weekday": weekday, "date": day, "starts_at": start, "ends_at": end, **extra}
+
+
+ROWS = [
+    row("ΓΕΩΓΡΑΦΙΚΑ ΣΥΣΤΗΜΑΤΑ ΠΛΗΡΟΦΟΡΙΩΝ ΚΑΙΤΗΛΕΣΚΟΠΙΣΗ", "ΔΕΥΤΕΡΑ", "2027-02-08"),
+    row("ΓΕΩΡΓΙΑ ΑΚΡΙΒΕΙΑΣ", "ΔΕΥΤΕΡΑ", "2027-02-08", note="Μόνο επί πτυχίω"),
+    row("ΑΓΡΟΤΙΚΗ ΠΟΛΙΤΙΚΗ", "ΔΕΥΤΕΡΑ", "2027-02-15", "16:00", "18:00", course_code="C3"),
+    # A real misprint. The weekday fits, only the distance to the exam period gives it away.
+    row("ΠΡΟΓΡΑΜΜΑΤΙΣΜΟΣ (MATLAB)", "ΤΕΤΑΡΤΗ", "2027-02-03", "13:00", "15:00"),
+    row("ΤΕΧΝΟΛΟΓΙΑ ΠΡΑΣΙΝΟΥ", "ΠΕΜΠΤΗ", "2027-02-12"),
+]
+COURSES = {
+    "C1": "Γεωγραφικά Συστήματα Πληροφοριών και Τηλεσκόπιση",
+    "C2": "Γεωργία Ακριβείας",
+    "C3": "Αγροτική Πολιτική και Διεθνές Εμπόριο",
+    "C4": "Προγραμματισμός (Matlab)",
+    "C5": "Τεχνολογία Πρασίνου",
+}
+
+
+class ScriptedModel(BaseLlm):
+    """Plays fixed tool calls instead of Gemini and keeps what it was sent."""
+
+    model: str = "scripted"
+    calls: list
+    seen: list = []
+
+    async def generate_content_async(self, llm_request, stream=False):
+        self.seen.append(llm_request.model_copy(deep=True))
+        step = len(self.seen) - 1
+        part = types.Part(text="done")
+        if step < len(self.calls):
+            name, args = self.calls[step]
+            part = types.Part(function_call=types.FunctionCall(name=name, args=args))
+        yield LlmResponse(content=types.Content(role="model", parts=[part]))
+
+
+def scripted_reading(rows=ROWS, post=NEW):
+    return [
+        ("list_posts", {}),
+        ("read_document", {"post_id": post.id, "url": post.documents[0]}),
+        ("list_courses", {}),
+        ("submit_exams", {"post_id": post.id, "document_url": post.documents[0], "exams": rows}),
+    ]
+
+
+def add_student(db, username="student", courses=COURSES, passed=(), department="D1", locale="el"):
+    user = models.User(username=username, encrypted_password=security.hash_password("right"), department_code=department)
+    db.add(user)
+    db.flush()
+    for code, title in courses.items():
+        db.add(models.Grade(id=f"{username}-{code}", user_id=user.id, subject_name=title, course_code=code, passed=code in passed))
+    db.add(models.Device(user_id=user.id, fcm_token=f"token-{username}", locale=locale))
+    db.commit()
+    return user
+
+
+class FrozenDatetime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return datetime(2026, 12, 24, 12, 0, tzinfo=ATHENS_TZ).astimezone(tz)
+
+
+@pytest.fixture(autouse=True)
+def before_the_exams(monkeypatch):
+    for module in (exam_agent, main.exams):
+        monkeypatch.setattr(module, "datetime", FrozenDatetime)
+
+
+@pytest.fixture
+def site(monkeypatch):
+    """A department site with one timetable, read by the scripted model."""
+    state = {"posts": [NEW, OLD], "calls": scripted_reading(), "pdf": b"%PDF-1.7 timetable", "models": []}
+    real_run_agent = exam_agent.run_agent
+
+    def run_agent(*args, **kwargs):
+        state["models"].append(ScriptedModel(calls=state["calls"], seen=[]))
+        return real_run_agent(*args, **kwargs, model=state["models"][-1])
+
+    monkeypatch.setenv("EXAM_SOURCES", f"D1={SITE}")
+    monkeypatch.setattr(exam_agent, "fetch_posts", lambda url: state["posts"])
+    monkeypatch.setattr(exam_agent, "download_pdf", lambda url: state["pdf"])
+    monkeypatch.setattr(exam_agent, "run_agent", run_agent)
+    return state
+
+
+def get_exams(db, username="student", password="right"):
+    return main.get_exams(main.ExamsRequest(username=username, password=password), db)
+
+
+def test_agent_run_end_to_end(db, site):
+    add_student(db, passed={"C5"})
+    assert exam_agent.check_department("D1") == []
+
+    response = get_exams(db)
+    assert response["timetable"]["url"] == NEW.url and response["timetable"]["read"] is True
+    exams = {exam["course_code"]: exam for exam in response["data"]}
+    assert [exam["course_code"] for exam in response["data"]] == ["C4", "C1", "C2", "C3"]
+
+    assert exams["C1"]["starts_at"] == "2027-02-08T09:00:00+02:00"
+    assert exams["C1"]["needs_confirmation"] is False
+    assert exams["C1"]["clashes_with"] == [exams["C2"]["id"]]
+    assert exams["C2"]["note"] == "Μόνο επί πτυχίω"
+    assert exams["C3"]["needs_confirmation"] is True, "matched by the agent, not by title"
+    assert exams["C4"]["needs_confirmation"] is True, "misprinted date"
+    assert response["timetable"]["checked_at"].endswith("+02:00")
+
+
+def test_model_gets_the_pdf_and_no_student_data(db, site):
+    add_student(db, username="secret-student")
+    exam_agent.check_department("D1")
+
+    final_request = site["models"][0].seen[-1]
+    responses = [p.function_response for c in final_request.contents for p in c.parts if p.function_response]
+    pdf_parts = [part.inline_data for r in responses for part in (r.parts or [])]
+    assert [(p.mime_type, p.data) for p in pdf_parts] == [("application/pdf", site["pdf"])]
+    assert "secret-student" not in final_request.model_dump_json()
+
+    warnings = next(r.response["warnings"] for r in responses if r.name == "submit_exams")
+    assert any("2027-02-03 is far from every other exam day" in w for w in warnings)
+    assert any("2027-02-12 is not ΠΕΜΠΤΗ" in w for w in warnings)
+
+
+def test_unchanged_site_does_not_call_the_model(db, site):
+    add_student(db)
+    exam_agent.check_department("D1")
+    exam_agent.check_department("D1")
+    assert len(site["models"]) == 1
+
+
+def test_newer_timetable_that_is_refused_hides_the_old_dates(db, site):
+    add_student(db)
+    site["posts"], site["calls"] = [OLD], scripted_reading(post=OLD)
+    exam_agent.check_department("D1")
+    assert get_exams(db)["data"]
+
+    # The model ignores the refusal and falls back to the old timetable.
+    site["posts"], site["pdf"] = [NEW, OLD], None
+    site["calls"] = scripted_reading()[:2] + scripted_reading(post=OLD)[3:]
+    exam_agent.check_department("D1")
+
+    response = get_exams(db)
+    assert response["timetable"]["read"] is False
+    assert response["timetable"]["url"] == NEW.url
+    assert response["data"] == []
+
+
+def test_local_pdf_is_read_when_the_site_refuses(db, site):
+    add_student(db)
+    site["pdf"] = None
+    exam_agent.check_department("D1", local_pdf=b"%PDF-1.7 from the browser")
+    assert get_exams(db)["timetable"]["read"] is True
+
+
+def test_agent_can_only_open_documents_of_the_posts(db, site):
+    add_student(db)
+    site["calls"] = [("read_document", {"post_id": NEW.id, "url": "https://evil.example/x.pdf"})]
+    exam_agent.check_department("D1")
+    answer = site["models"][0].seen[-1].contents[-1].parts[0].function_response.response
+    assert "error" in answer
+    assert get_exams(db)["timetable"] is None
+
+
+@pytest.mark.parametrize(
+    "url, allowed",
+    [
+        (PDF_URL, True),
+        ("https://evil.example/x.pdf", False),
+        ("https://evil-uth.gr/x.pdf", False),
+        ("https://uth.gr.evil.example/x.pdf", False),
+        ("file:///etc/passwd.pdf", False),
+        ("https://agrtec.uth.gr/page", False),
+    ],
+)
+def test_only_university_pdfs_are_links(url, allowed):
+    assert exam_agent._is_university_pdf(url) is allowed
+
+
+def test_exams_need_the_right_password(db, site):
+    add_student(db)
+    with pytest.raises(HTTPException) as error:
+        get_exams(db, password="wrong")
+    assert error.value.status_code == 401
+
+
+def test_students_only_see_their_own_department(db, site):
+    add_student(db)
+    add_student(db, username="other", department="D2")
+    exam_agent.check_department("D1")
+    assert get_exams(db, username="other") == {"status": "success", "timetable": None, "data": []}
+
+
+def test_moved_exams_are_pushed_once_per_waiting_student(db, site, monkeypatch):
+    add_student(db)
+    add_student(db, username="english", passed={"C1", "C3"}, locale="en-US")
+    add_student(db, username="passed", passed=set(COURSES))
+    add_student(db, username="other", department="D2")
+    exam_agent.check_department("D1")
+
+    later = [dict(r) for r in ROWS]
+    later[1].update(weekday="ΤΡΙΤΗ", date="2027-02-09")
+    later[2].update(starts_at="12:00", ends_at="14:00")
+    later[3].update(date="2027-02-10")  # was doubtful, so it is not news
+    newer = exam_agent.Post(3, "Τροποποίηση", f"{SITE}/3", "2026-12-20T10:00:00", "2026-12-20T10:00:00", "", [PDF_URL])
+    site["posts"], site["calls"] = [newer, NEW, OLD], scripted_reading(later, newer)
+    moved = exam_agent.check_department("D1")
+    assert [m["printed_title"] for m in moved] == ["ΓΕΩΡΓΙΑ ΑΚΡΙΒΕΙΑΣ", "ΑΓΡΟΤΙΚΗ ΠΟΛΙΤΙΚΗ"]
+    json.dumps(moved)  # travels through Celery
+
+    sent = {}
+
+    def send(fids, *, title, body, data, channel_id, label):
+        sent[fids[0]] = (title, body, data)
+        return 1, []
+
+    monkeypatch.setattr(exam_notifications.push, "send_multicast", send)
+    assert exam_notifications.notify_moved_exams("D1", moved) == {"delivered": 2, "failed": 0}
+    assert sent == {
+        "token-student": (
+            "Άλλαξε η ημερομηνία εξέτασης",
+            "Άλλαξαν 2 από τις εξετάσεις σου. Άνοιξε την εφαρμογή για να δεις τις νέες ημερομηνίες.",
+            {"type": "exam_changed"},
+        ),
+        "token-english": (
+            "Exam moved",
+            "ΓΕΩΡΓΙΑ ΑΚΡΙΒΕΙΑΣ: Tuesday 9/2, 09:00. It was Monday 8/2, 09:00.",
+            {"type": "exam_changed"},
+        ),
+    }
+
+
+def test_past_exams_are_neither_shown_nor_moved(db):
+    user = add_student(db)
+    start = FrozenDatetime.now(timezone.utc) - timedelta(days=2)
+    past = models.Exam(department_code="D1", printed_title="ΓΕΩΡΓΙΑ ΑΚΡΙΒΕΙΑΣ", starts_at=start, doubtful=False, source_url=PDF_URL)
+    db.add(past)
+    db.commit()
+    next_period = models.Exam(printed_title="ΓΕΩΡΓΙΑ ΑΚΡΙΒΕΙΑΣ", starts_at=start + timedelta(days=120), doubtful=False)
+    assert main.exams.upcoming_exams(db, user) == []
+    assert exam_agent.find_moved([past], [next_period]) == []
+
+
+def test_titles_match_across_spellings():
+    assert normalize_title("ΚΑΙΤΗΛΕΣΚΟΠΙΣΗ *") == normalize_title("και Τηλεσκόπιση")
+    assert normalize_title("AΓPOTIKH & ΔΙΕΘΝΕΣ") == normalize_title("Αγροτική και Διεθνές"), "Latin lookalikes"
+    assert normalize_title("ΠΟΛΕΟΔΟΜΙΑ Ι") != normalize_title("ΠΟΛΕΟΔΟΜΙΑ ΙΙΙ")
+
+
+def test_summer_exams_carry_the_summer_offset(db):
+    user = add_student(db)
+    start = datetime(2027, 6, 14, 9, 0, tzinfo=ATHENS_TZ)
+    db.add(models.Exam(department_code="D1", printed_title="ΓΕΩΡΓΙΑ ΑΚΡΙΒΕΙΑΣ", starts_at=start, doubtful=False, source_url=PDF_URL))
+    db.commit()
+    assert main.exams.upcoming_exams(db, user)[0]["starts_at"] == "2027-06-14T09:00:00+03:00"

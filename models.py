@@ -105,6 +105,38 @@ class MenuNotification(Base):
     notified_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
+class ExamTimetable(Base):
+    """The exam timetable on file for a department, and what its site looked like at the last check."""
+    __tablename__ = "exam_timetables"
+    department_code = Column(String, primary_key=True)
+    post_id = Column(Integer, nullable=False)
+    post_modified = Column(String, nullable=False)
+    title = Column(String, nullable=False)
+    url = Column(String, nullable=False)
+    # False when the site published a timetable that could not be read.
+    read = Column(Boolean, nullable=False)
+    # Newest edit among the department's exam posts. Unchanged means nothing to read.
+    posts_modified = Column(String, nullable=False)
+    checked_at = Column(DateTime(timezone=True), nullable=False)
+
+
+class Exam(Base):
+    """One row of a department's exam timetable. Holds public data only."""
+    __tablename__ = "exams"
+    id = Column(Integer, primary_key=True)
+    department_code = Column(String, index=True, nullable=False)
+    printed_title = Column(String, nullable=False)
+    # The agent's match, only for titles that differ from ours. Equal titles match by name.
+    course_code = Column(String, nullable=True)
+    starts_at = Column(DateTime(timezone=True), nullable=False)
+    ends_at = Column(DateTime(timezone=True), nullable=True)
+    room = Column(String, nullable=True)
+    note = Column(String, nullable=True)
+    # The printed date contradicts its weekday or the rest of the timetable.
+    doubtful = Column(Boolean, nullable=False, default=False)
+    source_url = Column(String, nullable=False)
+
+
 def ensure_schema_upgrades(engine):
     """Adds missing columns/tables for incremental deployments without Alembic."""
     with engine.begin() as conn:
