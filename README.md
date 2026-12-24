@@ -8,12 +8,14 @@ university portal through an OpenVPN tunnel.
 | Piece | What it does |
 | --- | --- |
 | `main.py` | FastAPI app (restaurants, menus, grades, user preferences) |
-| `tasks.py` | Celery worker + beat (grade sync on demand, menu scrape daily at 04:00, menu push check every 10 minutes) |
+| `tasks.py` | Celery worker + beat (grade sync on demand, menu scrape daily at 04:00, menu push check every 10 minutes, exam timetable check daily at 07:00) |
 | `scraper.py`, `dine_scraper.py` | BeautifulSoup scrapers |
 | `models.py`, `database.py` | SQLAlchemy models, PostgreSQL session |
 | `push.py` | Shared FCM sender: Firebase app, multicast, dead-device cleanup |
 | `grade_notifications.py` | Fan-out when a course gets graded, plus the once-per-exam-period ledger |
 | `menu_notifications.py` | Pre-meal push with the preferred restaurant's main courses |
+| `exam_agent.py` | Finds and reads the exam timetable of a department with a Gemini agent (Google ADK) |
+| `exams.py`, `exam_notifications.py` | Matches exams to a student's open courses, push when one moves |
 | `security.py` | Password hashing (scrypt) and Fernet encryption for credentials in transit |
 | `uth.ovpn` | VPN profile. Gitignored, kept on the server only |
 
@@ -34,6 +36,7 @@ service definitions. The app reads plain environment variables, never a `.env` f
 | `BOT_PASSWORD` | worker | Same |
 | `FIREBASE_CREDENTIALS_FILE` | notifier | Path to the mounted service account JSON. Defaults to `/app/secrets/firebase-service-account.json` |
 | `FIREBASE_CREDENTIALS_JSON` | notifier | Alternative to the file, the whole JSON key as one value. The file wins if both are present |
+| `GOOGLE_API_KEY` | notifier | Gemini key for the exam agent |
 
 Generate the Fernet key with:
 
@@ -123,6 +126,12 @@ Android channel is `menus`. Data payload:
 {"type": "menu_upcoming", "restaurant_id": "...", "meal_type": "..."}
 ```
 
+### Moved exams
+
+When a new version of a timetable gives an exam another start, students of that department who
+have not passed the course get one push, however many of their exams moved. Dates marked as
+doubtful never trigger a push. Data payload: `{"type": "exam_changed"}`, channel `grades`.
+
 ### Client contract
 
 All endpoints take the same body credentials as the rest of the API.
@@ -165,6 +174,84 @@ Notification text is picked server side from the `locale` sent at registration (
 create for Android 8 and up.
 
 The Flutter client lives in `../uthme2`.
+
+## Exam timetables
+
+Departments publish their timetables as PDFs in WordPress posts, each with its own layout and
+without course codes. Every day at 07:00 `check_exam_timetables` runs on the `notifications` queue:
+
+1. A plain request lists the posts about exams, or the pages when a site has no posts. If none is
+   new or edited, nothing else happens and the model is not called.
+2. Otherwise the agent picks the timetable in force, reads its PDF and submits the rows. It sees
+   public posts and the course titles of the department, never a student. Its tools write nothing,
+   and it can only open documents on `*.uth.gr` that the posts link to. Word and Excel files cannot
+   be read, those students get the link.
+3. Code reviews the rows and sends problems back to the agent. A date that contradicts its weekday,
+   or lies far from every other exam day, is kept but marked as doubtful, also when the agent then
+   submits another date. Code also counts how often
+   each start time is printed in the PDF. If exams are still missing at the end, for example a
+   course whose merged cell covers several slots, every date of that timetable is marked as doubtful
+   and the document is read again the next day. The same marks apply when the PDF text does not show
+   the times, because then nothing can be counted.
+   A title marked `(ΕΜ)` is the extra exam (εμβόλιμη) of that course. It matches the course and gets
+   a note that only students beyond the normal duration of studies may sit it. For students up to
+   semester 10 it goes out as `restricted`: listed, but neither their next exam nor a clash.
+4. `POST /api/exams` matches the rows to the courses the student has not passed. An equal title is
+   certain. A match made by the agent, or a doubtful date, goes out as `needs_confirmation`, and
+   `doubtful_date` tells the app which of the two it is.
+
+Downloads name the post that links to the file (`Referer`), which e-ce.uth.gr requires. If the
+timetable in force still cannot be downloaded, the older dates are hidden and the app gets only
+the link (`timetable.read = false`). For such a site, download the PDF in a browser and run this
+in the notifier container:
+
+```
+python exam_agent.py <department_code> timetable.pdf
+```
+
+### Departments
+
+The table `exam_sources` lists the departments to check. All of them use the same code, only the
+address of the WordPress site differs. No rows means the feature is off.
+
+```sql
+INSERT INTO exam_sources VALUES ('501', 'https://www.e-ce.uth.gr');
+DELETE FROM exam_sources WHERE department_code = '501';  -- stop checking it
+```
+
+A department code is only known once one of its students has logged in. This lists the ones that
+have students but are not checked yet:
+
+```sql
+SELECT department_code, count(*) FROM users
+WHERE department_code NOT IN (SELECT department_code FROM exam_sources) GROUP BY 1;
+```
+
+### Before release
+
+The gate reads three real timetables with the real model and fails if an exam is wrong or missing,
+or if more than a tenth are only shown as "please confirm". Results vary a little, so run it more than once. Run it after every change to the model or the prompt, and keep `exam_sources` empty until
+it passes:
+
+```
+GOOGLE_API_KEY=... python -m tests.exam_gate
+```
+
+For any other department it prints what the agent reads, to compare with the PDF by eye. It needs
+no database and stores nothing. The PDF is optional, for sites that refuse downloads:
+
+```
+GOOGLE_API_KEY=... python -m tests.exam_gate https://food.uth.gr timetable.pdf
+```
+
+## Tests
+
+They need an empty Postgres, never the real one, because every table is cleared:
+
+```
+pip install pytest
+TEST_DATABASE_URL=postgresql+psycopg2://user:pass@host/scratch python -m pytest tests
+```
 
 ## Running
 

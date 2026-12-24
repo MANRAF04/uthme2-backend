@@ -7,6 +7,8 @@ from dine_scraper import fetch_menus, fetch_dining_card
 from scraper import fetch_grades
 from database import SessionLocal, engine
 import models
+import exam_agent
+import exam_notifications
 import grade_notifications
 import menu_notifications
 import security
@@ -32,6 +34,10 @@ app.conf.beat_schedule = {
         # A run stuck in the queue past the next tick is redundant.
         'options': {'expires': 9 * 60},
     },
+    'daily-exam-timetable-check': {
+        'task': 'tasks.check_exam_timetables',
+        'schedule': crontab(hour=7, minute=0),
+    },
 }
 app.conf.timezone = 'Europe/Athens'
 
@@ -45,6 +51,8 @@ DINING_CARD_RECHECK = timedelta(days=7)
 app.conf.task_routes = {
     'tasks.notify_graded_courses': {'queue': 'notifications'},
     'tasks.send_menu_notifications': {'queue': 'notifications'},
+    'tasks.check_exam_timetables': {'queue': 'notifications'},
+    'tasks.notify_moved_exams': {'queue': 'notifications'},
 }
 
 
@@ -62,6 +70,28 @@ def notify_graded_courses(self, trigger_user_id: int, courses: list):
     except Exception as e:
         print(f"[Notify] Fan-out failed for user {trigger_user_id}: {e}")
         raise self.retry(exc=e)
+
+@app.task
+def check_exam_timetables():
+    """Reads new or changed exam timetables, then tells students whose exams moved."""
+    for department_code in exam_agent.watched_departments():
+        try:
+            moved = exam_agent.check_department(department_code)
+        except Exception as e:
+            print(f"[Exams] Check failed for department {department_code}: {e}")
+            continue
+        if moved:
+            notify_moved_exams.delay(department_code, moved)
+
+
+@app.task(bind=True, max_retries=3, default_retry_delay=60)
+def notify_moved_exams(self, department_code: str, moved: list):
+    try:
+        return exam_notifications.notify_moved_exams(department_code, moved)
+    except Exception as e:
+        print(f"[Exams] Push failed for department {department_code}: {e}")
+        raise self.retry(exc=e)
+
 
 @app.task(bind=True)
 def sync_university_menus(self):
