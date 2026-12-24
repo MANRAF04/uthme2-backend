@@ -11,8 +11,11 @@ from models import Exam, Grade
 
 ATHENS_TZ = ZoneInfo("Europe/Athens")
 
-# Greek documents often contain Latin letters that look the same.
+# Greek documents often contain Latin letters and symbols that look the same.
 _LOOKALIKES = str.maketrans("ABEHIKMNOPTXYZ", "ΑΒΕΗΙΚΜΝΟΡΤΧΥΖ")
+_SMALL_LOOKALIKES = str.maketrans("aeiknoptuvwxy", "αεικηορτυνωχγ")
+_SYMBOLS = str.maketrans({"\N{N-ARY SUMMATION}": "Σ", "\N{INCREMENT}": "Δ", "&": " ΚΑΙ "})
+_GREEK_WORD = re.compile(r"\w*[α-ωΑ-Ω]\w*")
 
 # (ΕΜ) after a title: the extra exam (εμβόλιμη) of that course, in Greek or Latin letters.
 _INTERIM_MARK = re.compile(r"\(\s*[ΕE][ΜM]\s*\)\s*$")
@@ -30,8 +33,11 @@ def is_interim(printed_title: str) -> bool:
 
 def normalize_title(title: str) -> str:
     """Drops everything that differs between two spellings of one title: case, accents, spaces, punctuation."""
-    decomposed = unicodedata.normalize("NFD", _INTERIM_MARK.sub("", title).replace("&", " ΚΑΙ "))
-    letters = "".join(c for c in decomposed if c.isalnum())
+    decomposed = unicodedata.normalize("NFD", _INTERIM_MARK.sub("", title).translate(_SYMBOLS))
+    plain = "".join(c for c in decomposed if not unicodedata.combining(c))
+    # Only inside a Greek word, a small Latin v stands for ν. In Matlab it is what it is.
+    greek = _GREEK_WORD.sub(lambda word: word[0].translate(_SMALL_LOOKALIKES), plain)
+    letters = "".join(c for c in greek if c.isalnum())
     return letters.upper().translate(_LOOKALIKES)
 
 
