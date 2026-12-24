@@ -295,9 +295,10 @@ def get_grades_endpoint(req: LoginRequest, db: Session = Depends(get_db)):
         user.encrypted_password = security.hash_password(req.password)
         db.commit()
 
-    cached_grades = db.query(models.Grade).filter(models.Grade.user_id == user.id).all()
-    
-    if cached_grades and not req.force_refresh and password_matches:
+    # The hash is only stored after a successful scrape, so a match with no rows
+    # means a student without grades yet, not a cache miss.
+    if password_matches and not req.force_refresh:
+        cached_grades = db.query(models.Grade).filter(models.Grade.user_id == user.id).all()
         data_list = [serialize_grade(g) for g in cached_grades]
 
         return {
