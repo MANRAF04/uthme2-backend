@@ -181,11 +181,12 @@ The Flutter client lives in `../uthme2`.
 Departments publish their timetables as PDFs in WordPress posts, each with its own layout and
 without course codes. Every day at 07:00 `check_exam_timetables` runs on the `notifications` queue:
 
-1. A plain request lists the posts about exams. If none is new or edited, nothing else happens
-   and the model is not called.
+1. A plain request lists the posts about exams, or the pages when a site has no posts. If none is
+   new or edited, nothing else happens and the model is not called.
 2. Otherwise the agent picks the timetable in force, reads its PDF and submits the rows. It sees
    public posts and the course titles of the department, never a student. Its tools write nothing,
-   and it can only open PDFs on `*.uth.gr` that the posts link to.
+   and it can only open documents on `*.uth.gr` that the posts link to. Word and Excel files cannot
+   be read, those students get the link.
 3. Code reviews the rows and sends problems back to the agent. A date that contradicts its weekday,
    or lies far from every other exam day, is kept but marked as doubtful, also when the agent then
    submits another date. Code also counts how often

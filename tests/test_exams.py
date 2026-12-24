@@ -212,10 +212,40 @@ def test_agent_can_only_open_documents_of_the_posts(db, site):
         ("https://uth.gr.evil.example/x.pdf", False),
         ("file:///etc/passwd.pdf", False),
         ("https://agrtec.uth.gr/page", False),
+        ("https://ece.uth.gr/wp-content/uploads/programma.doc", True),
     ],
 )
-def test_only_university_pdfs_are_links(url, allowed):
-    assert exam_agent._is_university_pdf(url) is allowed
+def test_only_university_documents_are_links(url, allowed):
+    assert exam_agent._is_university_document(url) is allowed
+
+
+def test_pages_are_read_when_a_site_has_no_posts(monkeypatch):
+    def page(number, title):
+        return {
+            "id": number, "date": "2023-01-01T00:00:00", "modified": "2026-12-14T10:00:00",
+            "link": f"{SITE}/page{number}/", "title": {"rendered": title}, "content": {"rendered": "<p>Δείτε το αρχείο</p>"},
+        }
+
+    files = f'<ul class="files-group"><a href="{PDF_URL}">new</a><a href="{PDF_URL}">again</a><a href="/news">x</a></ul>'
+
+    class Response:
+        def __init__(self, url, params=None, timeout=None):
+            kind = (params or {}).get("rest_route", "")
+            self.text = files
+            self.json = lambda: [page(1, "Πρόγραμμα Εξετάσεων"), page(2, "Γραμματεία")] if kind.endswith("pages") else []
+
+        def raise_for_status(self):
+            pass
+
+    monkeypatch.setattr(exam_agent.requests, "get", Response)
+    (found,) = exam_agent.fetch_posts(SITE)
+    assert (found.title, found.documents) == ("Πρόγραμμα Εξετάσεων", [PDF_URL])
+
+
+def test_a_page_created_years_ago_still_gets_new_dates():
+    old_page = exam_agent.Post(9, "Πρόγραμμα Εξετάσεων", SITE, "2023-05-29T00:00:00", "2026-12-14T00:00:00", "", [PDF_URL])
+    exams, warnings = exam_agent.review([exam_agent.ExamRow(**ROWS[1])], old_page, PDF_URL, {})
+    assert (len(exams), warnings) == (1, [])
 
 
 def test_exams_need_the_right_password(db, site):
