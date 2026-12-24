@@ -289,9 +289,9 @@ def review(rows: list[ExamRow], post: Post, document_url: str, courses: dict[str
             problems.append(f"{day} is far from every other exam day")
         if end and end <= start:
             problems.append(f"it ends at {end:%H:%M} but starts at {start:%H:%M}")
-        if row.course_code and row.course_code not in courses:
-            problems.append(f"course {row.course_code} does not exist")
         warnings.extend(f"{row.printed_title}: {problem}" for problem in problems)
+        if row.course_code and row.course_code not in courses:
+            warnings.append(f"{row.printed_title}: course {row.course_code} does not exist")
 
         starts_at = datetime.combine(day, start, tzinfo=ATHENS_TZ)
         key = (normalize_title(row.printed_title), starts_at)

@@ -64,6 +64,7 @@ def upcoming_exams(db, user) -> list[dict]:
             "room": exam.room,
             "note": exam.note,
             "needs_confirmation": exam.doubtful or not is_certain,
+            "doubtful_date": exam.doubtful,
             "clashes_with": [
                 other.id for other, other_code, _ in matched if other_code != code and _overlap(exam, other)
             ],

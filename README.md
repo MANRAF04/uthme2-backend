@@ -189,7 +189,8 @@ without course codes. Every day at 07:00 `check_exam_timetables` runs on the `no
 3. Code reviews the rows. A date that contradicts its weekday, or lies far from every other exam
    day, is kept but marked as doubtful.
 4. `POST /api/exams` matches the rows to the courses the student has not passed. An equal title is
-   certain. A match made by the agent, or a doubtful date, goes out as `needs_confirmation`.
+   certain. A match made by the agent, or a doubtful date, goes out as `needs_confirmation`, and
+   `doubtful_date` tells the app which of the two it is.
 
 If the timetable in force cannot be downloaded, the older dates are hidden and the app gets only
 the link (`timetable.read = false`). For such a site, download the PDF in a browser and run this
@@ -209,6 +210,13 @@ it passes:
 
 ```
 GOOGLE_API_KEY=... python -m tests.exam_gate
+```
+
+For any other department it prints what the agent reads, to compare with the PDF by eye. It needs
+no database and stores nothing. The PDF is optional, for sites that refuse downloads:
+
+```
+GOOGLE_API_KEY=... python -m tests.exam_gate https://www.e-ce.uth.gr timetable.pdf
 ```
 
 ## Tests

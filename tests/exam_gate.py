@@ -1,6 +1,7 @@
 """Accuracy gate for the exam agent: reads the two real timetables with the real model.
 
 GOOGLE_API_KEY=... python -m tests.exam_gate
+GOOGLE_API_KEY=... python -m tests.exam_gate <site> [timetable.pdf]   prints one timetable to check by eye
 
 The answers in fixtures/exam_timetables.json were checked by hand on 24 December 2026.
 Fails when any date shown as fact is wrong. Run it before release and after every change to the model or prompt.
@@ -44,6 +45,20 @@ def check(site: str, expected: dict) -> bool:
     return not wrong
 
 
+def show(site: str, pdf: bytes | None) -> None:
+    reading = exam_agent.run_agent(exam_agent.fetch_posts(site), courses={}, local_pdf=pdf)
+    if reading.refused_post:
+        print(f"The site refused the PDF of: {reading.refused_post.title} {reading.refused_post.url}")
+    if reading.post:
+        print(f"{reading.post.title} {reading.post.url}\n{len(reading.exams)} exams")
+    for exam in sorted(reading.exams, key=lambda exam: exam.starts_at):
+        doubt = "  <- doubtful date" if exam.doubtful else ""
+        print(f"{exam.starts_at:%a %d/%m/%Y %H:%M}  {exam.printed_title}  [{exam.room or '-'}] {exam.note or ''}{doubt}")
+
+
 if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        show(sys.argv[1], pathlib.Path(sys.argv[2]).read_bytes() if len(sys.argv) > 2 else None)
+        sys.exit()
     results = [check(site, expected) for site, expected in json.loads(FIXTURE.read_text()).items()]
     sys.exit(0 if all(results) else 1)

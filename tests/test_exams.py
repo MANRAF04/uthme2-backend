@@ -123,8 +123,12 @@ def test_agent_run_end_to_end(db, site):
     assert exams["C1"]["needs_confirmation"] is False
     assert exams["C1"]["clashes_with"] == [exams["C2"]["id"]]
     assert exams["C2"]["note"] == "Μόνο επί πτυχίω"
-    assert exams["C3"]["needs_confirmation"] is True, "matched by the agent, not by title"
-    assert exams["C4"]["needs_confirmation"] is True, "misprinted date"
+    def doubts(code):
+        return exams[code]["needs_confirmation"], exams[code]["doubtful_date"]
+
+    assert doubts("C1") == (False, False)
+    assert doubts("C3") == (True, False), "matched by the agent, not by title"
+    assert doubts("C4") == (True, True), "misprinted date"
     assert response["timetable"]["checked_at"].endswith("+02:00")
 
 
@@ -249,6 +253,13 @@ def test_moved_exams_are_pushed_once_per_waiting_student(db, site, monkeypatch):
             {"type": "exam_changed"},
         ),
     }
+
+
+def test_unknown_course_code_is_dropped_without_doubting_the_date():
+    rows = [exam_agent.ExamRow(**row("ΑΓΡΟΤΙΚΗ ΠΟΛΙΤΙΚΗ", "ΔΕΥΤΕΡΑ", "2027-02-15", course_code="X9"))]
+    (exam,), warnings = exam_agent.review(rows, NEW, PDF_URL, COURSES)
+    assert (exam.course_code, exam.doubtful) == (None, False)
+    assert warnings == ["ΑΓΡΟΤΙΚΗ ΠΟΛΙΤΙΚΗ: course X9 does not exist"]
 
 
 def test_past_exams_are_neither_shown_nor_moved(db):
