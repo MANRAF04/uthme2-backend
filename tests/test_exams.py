@@ -100,6 +100,7 @@ def site(monkeypatch):
         return real_run_agent(*args, **kwargs, model=state["models"][-1])
 
     monkeypatch.setenv("EXAM_SOURCES", f"D1={SITE}")
+    monkeypatch.setattr(exam_agent, "SECONDS_BETWEEN_CALLS", 0)
     monkeypatch.setattr(exam_agent, "fetch_posts", lambda url: state["posts"])
     monkeypatch.setattr(exam_agent, "download_pdf", lambda url: state["pdf"])
     monkeypatch.setattr(exam_agent, "run_agent", run_agent)
@@ -145,6 +146,21 @@ def test_model_gets_the_pdf_and_no_student_data(db, site):
     warnings = next(r.response["warnings"] for r in responses if r.name == "submit_exams")
     assert any("2027-02-03 is far from every other exam day" in w for w in warnings)
     assert any("2027-02-12 is not ΠΕΜΠΤΗ" in w for w in warnings)
+
+
+def test_model_calls_keep_the_rate_limit(db, site, monkeypatch):
+    waits = []
+
+    async def sleep(seconds):
+        waits.append(seconds)
+
+    add_student(db)
+    monkeypatch.setattr(exam_agent, "SECONDS_BETWEEN_CALLS", 4)
+    monkeypatch.setattr(exam_agent, "_next_call_at", 0.0)
+    monkeypatch.setattr(exam_agent.asyncio, "sleep", sleep)
+    exam_agent.check_department("D1")
+    assert waits[0] == 0
+    assert len(waits) == 5 and all(3 < wait <= 4 for wait in waits[1:])
 
 
 def test_unchanged_site_does_not_call_the_model(db, site):
@@ -253,6 +269,20 @@ def test_moved_exams_are_pushed_once_per_waiting_student(db, site, monkeypatch):
             {"type": "exam_changed"},
         ),
     }
+
+
+def test_rows_without_a_time_are_dropped_and_broken_rows_go_back_to_the_agent(db, site):
+    add_student(db)
+    by_assignment = row("ΑΓΡΟΤΙΚΗ ΠΟΛΙΤΙΚΗ", "ΔΕΥΤΕΡΑ", "2027-02-15", start=None, end=None)
+    broken = {"printed_title": "ΓΕΩΡΓΙΑ ΑΚΡΙΒΕΙΑΣ"}
+    site["calls"] = scripted_reading([broken]) + scripted_reading([ROWS[0], by_assignment])[3:]
+    exam_agent.check_department("D1")
+
+    answers = [c.parts[0].function_response for c in site["models"][0].seen[-1].contents if c.parts[0].function_response]
+    first, second = (a.response for a in answers if a.name == "submit_exams")
+    assert "error" in first
+    assert second["warnings"] == ["ΑΓΡΟΤΙΚΗ ΠΟΛΙΤΙΚΗ: dropped, it has no start time"]
+    assert [exam["course_code"] for exam in get_exams(db)["data"]] == ["C1"]
 
 
 def test_unknown_course_code_is_dropped_without_doubting_the_date():
